@@ -16,6 +16,11 @@ from dateutil import parser as date_parser
 import agent
 import db
 
+try:
+    import extra_streamlit_components as stx
+except Exception:
+    stx = None
+
 PAKISTAN_TZ = ZoneInfo("Asia/Karachi")
 REMINDER_OPTIONS = {
     "1 day before": 1440,
@@ -43,6 +48,31 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+COOKIE_NAME = "campusguide_refresh_token"
+cookie_manager = stx.CookieManager(key="campusguide_cookie_manager") if stx else None
+
+
+def remember_login(refresh_token):
+    """Remember this browser for 30 days without storing the password."""
+    if cookie_manager is not None and refresh_token:
+        try:
+            cookie_manager.set(
+                COOKIE_NAME,
+                refresh_token,
+                expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+                key="campusguide_remember_set",
+            )
+        except Exception:
+            pass
+
+
+def forget_login():
+    if cookie_manager is not None:
+        try:
+            cookie_manager.delete(COOKIE_NAME, key="campusguide_remember_delete")
+        except Exception:
+            pass
 
 st.markdown(
     """
@@ -142,7 +172,7 @@ def hero(title, subtitle, eyebrow="CampusGuide AI Agent"):
     )
 
 
-def save_session(auth_response, full_name=""):
+def save_session(auth_response, full_name="", remember=True):
     user = auth_response.user
     session = auth_response.session
     if user is None or session is None:
@@ -150,6 +180,9 @@ def save_session(auth_response, full_name=""):
     st.session_state["user_id"] = user.id
     st.session_state["user_email"] = user.email
     st.session_state["access_token"] = session.access_token
+    st.session_state["refresh_token"] = getattr(session, "refresh_token", "")
+    if remember:
+        remember_login(st.session_state["refresh_token"])
     name = full_name or (user.user_metadata or {}).get("full_name", "")
     st.session_state["user_name"] = name
     db.upsert_profile(session.access_token, user.id, user.email, name)
@@ -173,16 +206,48 @@ def show_auth():
                 password = st.text_input(
                     "Password", type="password", key="login_password"
                 )
+                remember_me = st.checkbox(
+                    "Remember me on this device for 30 days", value=True
+                )
                 submitted = st.form_submit_button("Log in to my dashboard")
             if submitted:
                 try:
-                    if save_session(db.sign_in(email.strip(), password)):
+                    if save_session(
+                        db.sign_in(email.strip().lower(), password),
+                        remember=remember_me,
+                    ):
                         st.success("Welcome back!")
                         st.rerun()
                     else:
                         st.error("Login failed. Please check your email and password.")
                 except Exception as exc:
                     st.error(f"Login failed: {exc}")
+
+            with st.expander("Forgot your password?"):
+                st.caption(
+                    "Enter your registered email and CampusGuide will request "
+                    "a password-reset email from Supabase."
+                )
+                reset_email = st.text_input(
+                    "Registered email", key="reset_email"
+                )
+                if st.button("Send password-reset email"):
+                    if "@" not in reset_email:
+                        st.error("Please write your registered email address.")
+                    else:
+                        try:
+                            db.reset_password(reset_email.strip().lower())
+                            st.success(
+                                "If this email is registered, a password-reset "
+                                "email has been requested. Check inbox and spam."
+                            )
+                        except Exception as exc:
+                            st.error(f"Could not request password reset: {exc}")
+                st.caption(
+                    "Tip: when Chrome asks to save your CampusGuide password, "
+                    "click Save. Next time Chrome can fill it automatically. "
+                    "CampusGuide itself never stores your password."
+                )
 
         with signup_tab:
             st.caption(
@@ -938,7 +1003,8 @@ def show_dashboard():
         st.caption(st.session_state.get("user_email", ""))
         st.info("💡 Tip: add a task as soon as a teacher announces it.")
         if st.button("Log out", use_container_width=True):
-            for key in ("user_id", "user_email", "user_name", "access_token", "ai_draft", "page"):
+            forget_login()
+            for key in ("user_id", "user_email", "user_name", "access_token", "refresh_token", "ai_draft", "page"):
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -959,6 +1025,18 @@ def show_dashboard():
         show_reminders_page(tasks)
     else:
         show_overview(tasks, groups, now, name)
+
+if "access_token" not in st.session_state and cookie_manager is not None:
+    try:
+        saved_refresh_token = cookie_manager.get(COOKIE_NAME)
+    except Exception:
+        saved_refresh_token = None
+    if saved_refresh_token and not st.session_state.get("restore_tried"):
+        st.session_state["restore_tried"] = True
+        try:
+            save_session(db.refresh_session(saved_refresh_token), remember=True)
+        except Exception:
+            forget_login()
 
 if "access_token" in st.session_state:
     show_dashboard()
