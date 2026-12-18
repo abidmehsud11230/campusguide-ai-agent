@@ -69,6 +69,8 @@ def send_email(api_key, email_from, to_email, subject, html, text):
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "CampusGuide/1.0 (+https://github.com/abidmehsud11230/campusguide-ai-agent)",
         },
     )
     try:
