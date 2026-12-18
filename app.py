@@ -198,18 +198,42 @@ def show_auth():
     )
     left, middle, right = st.columns([1, 1.35, 1])
     with middle:
-        login_tab, signup_tab = st.tabs(["🔐 Log in", "✨ Sign up"])
+        # Apply a requested switch (for example, Create account -> Sign in)
+        # before creating the selector widget.
+        if st.session_state.get("next_auth_mode"):
+            st.session_state["auth_mode"] = st.session_state.pop("next_auth_mode")
+        if st.session_state.get("pending_signin_email"):
+            st.session_state["login_email"] = st.session_state.pop(
+                "pending_signin_email"
+            )
+        auth_mode = st.radio(
+            "Choose one",
+            ["🔐 Sign in", "✨ Create account"],
+            horizontal=True,
+            key="auth_mode",
+        )
+        if st.session_state.pop("account_created_notice", False):
+            st.success(
+                "✅ Account created successfully. Now sign in with this account. "
+                "Click the email field and choose your saved account so Chrome "
+                "fills your password automatically."
+            )
+        if st.session_state.pop("already_registered_notice", False):
+            st.warning(
+                "⚠️ This email is already registered. Sign in with this account "
+                "instead of creating another one."
+            )
 
-        with login_tab:
+        if auth_mode == "🔐 Sign in":
             with st.form("login_form"):
-                email = st.text_input("Email", key="login_email")
+                email = st.text_input("Email — click here to choose your saved account", key="login_email")
                 password = st.text_input(
                     "Password", type="password", key="login_password"
                 )
                 remember_me = st.checkbox(
-                    "Remember me on this device for 30 days", value=True
+                    "Remember me on this device for 30 days (optional)", value=False
                 )
-                submitted = st.form_submit_button("Log in to my dashboard")
+                submitted = st.form_submit_button("Sign in to my dashboard")
             if submitted:
                 try:
                     if save_session(
@@ -224,9 +248,10 @@ def show_auth():
                     st.error(f"Login failed: {exc}")
 
             with st.expander("Forgot your password?"):
+                st.markdown("**Step 1 — Request a reset code**")
                 st.caption(
-                    "Enter your registered email and CampusGuide will request "
-                    "a password-reset email from Supabase."
+                    "Enter your registered email. CampusGuide will request a "
+                    "password-reset email from Supabase."
                 )
                 reset_email = st.text_input(
                     "Registered email", key="reset_email"
@@ -239,20 +264,84 @@ def show_auth():
                             db.reset_password(reset_email.strip().lower())
                             st.success(
                                 "If this email is registered, a password-reset "
-                                "email has been requested. Check inbox and spam."
+                                "email has been requested. Check inbox and spam, "
+                                "then complete Step 2 below with the code from "
+                                "that email."
                             )
                         except Exception as exc:
                             st.error(f"Could not request password reset: {exc}")
+
+                st.markdown("**Step 2 — Enter the code and choose a new password**")
+                reset_code = st.text_input(
+                    "Code from the reset email", key="reset_code"
+                )
+                new_password = st.text_input(
+                    "New password (at least 6 characters)",
+                    type="password",
+                    key="reset_new_password",
+                )
+                confirm_new_password = st.text_input(
+                    "Confirm new password",
+                    type="password",
+                    key="reset_confirm_password",
+                )
+                if st.button("Set new password"):
+                    clean_reset_email = reset_email.strip().lower()
+                    # Check the passwords BEFORE using the code: a code works
+                    # only once, so a typing mistake must not waste it.
+                    if "@" not in clean_reset_email:
+                        st.error("Please write your registered email address above.")
+                    elif not reset_code.strip():
+                        st.error("Please enter the code from the reset email.")
+                    elif len(new_password) < 6:
+                        st.error("New password must be at least 6 characters.")
+                    elif new_password != confirm_new_password:
+                        st.error("Passwords do not match. Please type the same new password twice.")
+                    else:
+                        try:
+                            recovery = db.verify_recovery_code(
+                                clean_reset_email, reset_code
+                            )
+                            recovery_session = getattr(recovery, "session", None)
+                            if recovery_session is None:
+                                st.error(
+                                    "That code did not work. Request a new reset "
+                                    "email and use the newest code."
+                                )
+                            else:
+                                db.update_password(
+                                    recovery_session.access_token, new_password
+                                )
+                                # Sign in with the new password to prove it
+                                # works and to get fresh session tokens.
+                                if save_session(
+                                    db.sign_in(clean_reset_email, new_password),
+                                    remember=True,
+                                ):
+                                    st.success(
+                                        "Password changed. Welcome back to CampusGuide!"
+                                    )
+                                    st.rerun()
+                                else:
+                                    st.error(
+                                        "Password changed, but automatic login "
+                                        "failed. Please log in with your new password."
+                                    )
+                        except Exception as exc:
+                            st.error(f"Could not reset password: {exc}")
                 st.caption(
-                    "Tip: when Chrome asks to save your CampusGuide password, "
-                    "click Save. Next time Chrome can fill it automatically. "
-                    "CampusGuide itself never stores your password."
+                    "If no reset email arrives, email reset is not ready yet "
+                    "on this CampusGuide — do not keep requesting codes. "
+                    "Remember me and Chrome's saved password protect you "
+                    "meanwhile. Tip: when Chrome asks to save your "
+                    "CampusGuide password, click Save. CampusGuide itself "
+                    "never stores your password."
                 )
 
-        with signup_tab:
+        else:
             st.caption(
-                "Create your account once. If email confirmation is enabled, "
-                "CampusGuide will ask you to verify your email before logging in."
+                "Create your account once. After creating it, CampusGuide will "
+                "take you to Sign in — it will not enter the dashboard directly."
             )
             with st.form("signup_form"):
                 full_name = st.text_input("Full name", key="signup_name")
@@ -286,28 +375,27 @@ def show_auth():
                         # Supabase returns an empty identities list when the email
                         # is already registered and confirmation is enabled.
                         if user is not None and identities == []:
-                            st.warning(
-                                "⚠️ This email is already registered. "
-                                "Please go to the Log in tab and sign in instead. "
-                                "Do not create another account with the same email."
-                            )
-                        elif save_session(response, clean_name):
-                            st.success("Account created. Welcome to CampusGuide!")
+                            st.session_state["pending_signin_email"] = clean_email
+                            st.session_state["already_registered_notice"] = True
+                            st.session_state["next_auth_mode"] = "🔐 Sign in"
                             st.rerun()
                         else:
-                            st.session_state["pending_confirmation_email"] = clean_email
-                            st.info(
-                                "Account created. Please check your Gmail inbox and spam "
-                                "for the confirmation email, click the link, then log in."
-                            )
+                            # Do NOT enter the dashboard directly. Send the
+                            # student to Sign in with the email already filled.
+                            st.session_state["pending_signin_email"] = clean_email
+                            st.session_state["account_created_notice"] = True
+                            st.session_state["next_auth_mode"] = "🔐 Sign in"
+                            if getattr(response, "session", None) is None:
+                                st.session_state["pending_confirmation_email"] = clean_email
+                            st.rerun()
                     except Exception as exc:
                         message = str(exc)
                         lower = message.lower()
                         if "already registered" in lower or "already exists" in lower:
-                            st.warning(
-                                "⚠️ This email is already registered. "
-                                "Please go to the Log in tab and sign in instead."
-                            )
+                            st.session_state["pending_signin_email"] = clean_email
+                            st.session_state["already_registered_notice"] = True
+                            st.session_state["next_auth_mode"] = "🔐 Sign in"
+                            st.rerun()
                         elif "rate limit" in lower or "too many" in lower:
                             st.error(
                                 "Too many confirmation emails were requested. "
@@ -1002,6 +1090,65 @@ def show_dashboard():
         st.markdown(f"### 👋 {escape(name)}")
         st.caption(st.session_state.get("user_email", ""))
         st.info("💡 Tip: add a task as soon as a teacher announces it.")
+        with st.expander("🔑 Change password"):
+            st.caption(
+                "You are already signed in, so this works without any email. "
+                "Enter your current password first — this stops someone who "
+                "found your remembered login from locking you out."
+            )
+            current_password = st.text_input(
+                "Current password", type="password", key="change_current_password"
+            )
+            changed_password = st.text_input(
+                "New password (at least 6 characters)",
+                type="password",
+                key="change_new_password",
+            )
+            confirm_changed_password = st.text_input(
+                "Confirm new password",
+                type="password",
+                key="change_confirm_password",
+            )
+            if st.button("Change my password", use_container_width=True):
+                if not current_password:
+                    st.error("Please enter your current password.")
+                elif len(changed_password) < 6:
+                    st.error("New password must be at least 6 characters.")
+                elif changed_password != confirm_changed_password:
+                    st.error("Passwords do not match. Please type the same new password twice.")
+                elif changed_password == current_password:
+                    st.error("Your new password is the same as your current password.")
+                else:
+                    try:
+                        # Prove the current password is correct before changing it.
+                        verified = db.sign_in(
+                            st.session_state.get("user_email", ""), current_password
+                        )
+                        verified_session = getattr(verified, "session", None)
+                        if verified_session is None:
+                            st.error("Current password is not correct.")
+                        else:
+                            db.update_password(
+                                verified_session.access_token, changed_password
+                            )
+                            if save_session(
+                                db.sign_in(
+                                    st.session_state.get("user_email", ""),
+                                    changed_password,
+                                ),
+                                remember=True,
+                            ):
+                                st.success(
+                                    "Password changed. Use the new password next "
+                                    "time you log in, and let Chrome save it."
+                                )
+                            else:
+                                st.warning(
+                                    "Password changed. Please log out and log in "
+                                    "again with your new password."
+                                )
+                    except Exception as exc:
+                        st.error(f"Could not change password: {exc}")
         if st.button("Log out", use_container_width=True):
             forget_login()
             for key in ("user_id", "user_email", "user_name", "access_token", "refresh_token", "ai_draft", "page"):
