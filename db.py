@@ -6,6 +6,10 @@ database requests after login carry the student's access token.
 Never put the Supabase service role key in this app.
 """
 
+import json
+import urllib.error
+import urllib.request
+
 import streamlit as st
 from supabase import create_client
 
@@ -40,7 +44,56 @@ def refresh_session(refresh_token):
 
 
 def reset_password(email):
+    """Ask Supabase to email a password-recovery link/code.
+
+    Sending the email is only step 1. The student still needs a screen in
+    CampusGuide to set the new password: verify_recovery_code() below is
+    that step 2 when the email template contains the {{ .Token }} code.
+    """
     return _client().auth.reset_password_for_email(email)
+
+
+def verify_recovery_code(email, code):
+    """Exchange the emailed recovery code for a signed-in session."""
+    return _client().auth.verify_otp(
+        {"email": email, "token": code.strip(), "type": "recovery"}
+    )
+
+
+def update_password(access_token, new_password):
+    """Set a new password for the user who owns access_token.
+
+    Uses Supabase Auth's update-user endpoint directly, so it works with a
+    recovery session or a normal logged-in session without depending on
+    client-side session storage (which Streamlit does not have).
+    """
+    url = st.secrets["SUPABASE_URL"].rstrip("/") + "/auth/v1/user"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"password": new_password}).encode("utf-8"),
+        headers={
+            "apikey": st.secrets["SUPABASE_ANON_KEY"],
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        method="PUT",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            parsed = json.loads(detail)
+            detail = (
+                parsed.get("msg")
+                or parsed.get("message")
+                or parsed.get("error_description")
+                or detail
+            )
+        except (ValueError, AttributeError):
+            pass
+        raise RuntimeError(f"Supabase could not update the password: {detail}") from exc
 
 
 def sign_in(email, password):
