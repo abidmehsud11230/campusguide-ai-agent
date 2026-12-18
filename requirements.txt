@@ -3,3 +3,4 @@ supabase
 groq
 resend
 python-dateutil
+extra-streamlit-components
