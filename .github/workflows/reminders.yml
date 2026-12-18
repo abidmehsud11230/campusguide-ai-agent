@@ -22,7 +22,12 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Send due reminders
-        run: python send_reminders.py
+        run: 
+          for i in 1 2 3 4 5; do
+            python send_reminders.py || true
+            if [ "$i" -lt 5 ]; then sleep 60; fi
+          done
+
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
