@@ -22,9 +22,12 @@ except Exception:
     stx = None
 
 PAKISTAN_TZ = ZoneInfo("Asia/Karachi")
+# Automatic reminders for EVERY task, as requested:
+# 2 hours, 1 hour 30 minutes, 1 hour, and 30 minutes before the deadline.
 REMINDER_OPTIONS = {
-    "1 day before": 1440,
-    "3 hours before": 180,
+    "2 hours before": 120,
+    "1 hour 30 minutes before": 90,
+    "1 hour before": 60,
     "30 minutes before": 30,
 }
 TYPE_ICONS = {
@@ -223,6 +226,26 @@ def show_auth():
                 "⚠️ This email is already registered. Sign in with this account "
                 "instead of creating another one."
             )
+        if st.session_state.pop("confirmation_needed_notice", False):
+            st.warning(
+                "⚠️ Account created, but you cannot sign in yet: email "
+                "confirmation is still ON in Supabase, so this account is "
+                "not confirmed. CampusGuide owner: turn Confirm email OFF "
+                "in Supabase → Authentication → Sign In / Providers → Email, "
+                "then sign in here. Or confirm from the email Supabase sent."
+            )
+        pending_email = st.session_state.get("pending_confirmation_email")
+        if pending_email:
+            st.caption(f"Waiting for email confirmation for: {pending_email}")
+            if st.button("📩 Resend confirmation email", key="resend_confirmation"):
+                try:
+                    db.resend_confirmation(pending_email)
+                    st.success(
+                        "Confirmation email requested again. Please check inbox, "
+                        "spam, and All Mail in Gmail."
+                    )
+                except Exception as exc:
+                    st.error(f"Could not resend confirmation email: {exc}")
 
         if auth_mode == "🔐 Sign in":
             with st.form("login_form"):
@@ -240,11 +263,18 @@ def show_auth():
                         db.sign_in(email.strip().lower(), password),
                         remember=remember_me,
                     ):
+                        st.session_state.pop("just_logged_out", None)
                         st.success("Welcome back!")
                         st.rerun()
                     else:
                         st.error("Login failed. Please check your email and password.")
                 except Exception as exc:
+                    if "not confirmed" in str(exc).lower():
+                        st.session_state["pending_confirmation_email"] = (
+                            email.strip().lower()
+                        )
+                        st.session_state["confirmation_needed_notice"] = True
+                        st.rerun()
                     st.error(f"Login failed: {exc}")
 
             with st.expander("Forgot your password?"):
@@ -316,7 +346,7 @@ def show_auth():
                                 # works and to get fresh session tokens.
                                 if save_session(
                                     db.sign_in(clean_reset_email, new_password),
-                                    remember=True,
+                                    remember=False,
                                 ):
                                     st.success(
                                         "Password changed. Welcome back to CampusGuide!"
@@ -377,6 +407,19 @@ def show_auth():
                         if user is not None and identities == []:
                             st.session_state["pending_signin_email"] = clean_email
                             st.session_state["already_registered_notice"] = True
+                            st.session_state.pop("pending_confirmation_email", None)
+                            st.session_state["next_auth_mode"] = "🔐 Sign in"
+                            st.rerun()
+                        elif getattr(response, "session", None) is None:
+                            # No session means Supabase Confirm email is
+                            # still ON: the account exists but sign-in will
+                            # fail until it is confirmed (or the owner turns
+                            # Confirm email OFF). Say so honestly instead of
+                            # "now sign in", and keep Resend visible on the
+                            # Sign in screen.
+                            st.session_state["pending_signin_email"] = clean_email
+                            st.session_state["confirmation_needed_notice"] = True
+                            st.session_state["pending_confirmation_email"] = clean_email
                             st.session_state["next_auth_mode"] = "🔐 Sign in"
                             st.rerun()
                         else:
@@ -384,9 +427,10 @@ def show_auth():
                             # student to Sign in with the email already filled.
                             st.session_state["pending_signin_email"] = clean_email
                             st.session_state["account_created_notice"] = True
+                            st.session_state.pop(
+                                "pending_confirmation_email", None
+                            )
                             st.session_state["next_auth_mode"] = "🔐 Sign in"
-                            if getattr(response, "session", None) is None:
-                                st.session_state["pending_confirmation_email"] = clean_email
                             st.rerun()
                     except Exception as exc:
                         message = str(exc)
@@ -394,6 +438,7 @@ def show_auth():
                         if "already registered" in lower or "already exists" in lower:
                             st.session_state["pending_signin_email"] = clean_email
                             st.session_state["already_registered_notice"] = True
+                            st.session_state.pop("pending_confirmation_email", None)
                             st.session_state["next_auth_mode"] = "🔐 Sign in"
                             st.rerun()
                         elif "rate limit" in lower or "too many" in lower:
@@ -403,19 +448,6 @@ def show_auth():
                             )
                         else:
                             st.error(f"Sign-up failed: {message}")
-
-            pending_email = st.session_state.get("pending_confirmation_email")
-            if pending_email:
-                st.caption(f"Waiting for confirmation for: {pending_email}")
-                if st.button("📩 Resend confirmation email"):
-                    try:
-                        db.resend_confirmation(pending_email)
-                        st.success(
-                            "Confirmation email requested again. Please check inbox, "
-                            "spam, and All Mail in Gmail."
-                        )
-                    except Exception as exc:
-                        st.error(f"Could not resend confirmation email: {exc}")
 
 
 def parse_deadline(value):
@@ -471,18 +503,20 @@ def time_picker_12h(container, label, default, key):
     return selected
 
 def reminder_selector(prefix):
-    """Simple reminder choices: recommended, own pace, or exact time."""
-    st.markdown("#### 🔔 Step 3 — When should CampusGuide remind you?")
-    st.caption("Choose one simple option. You can change it before saving.")
-    mode = st.radio(
-        "Reminder style",
-        ["✅ Recommended reminders", "⏱️ My own pace", "📅 Exact date & time"],
-        horizontal=True,
-        key=f"{prefix}_reminder_mode",
-        help="Recommended sends 1 day, 3 hours, and 30 minutes before the deadline.",
+    """Automatic reminders for every task, plus optional own-pace extra."""
+    st.markdown("#### 🔔 Step 3 — CampusGuide will remind you automatically")
+    st.success(
+        "✅ Every task automatically gets 4 email reminders: "
+        "**2 hours before, 1 hour 30 minutes before, 1 hour before, "
+        "and 30 minutes before the deadline.**"
+    )
+    st.caption(
+        "You do not need to select these. If a reminder time has already "
+        "passed when you save the task, CampusGuide skips only that one."
     )
 
-    preset_labels = []
+    # Automatic defaults are always included.
+    preset_labels = list(REMINDER_OPTIONS)
     use_custom = False
     custom_minutes = 2 * CUSTOM_UNIT_MINUTES["days"]
     use_exact = False
@@ -491,24 +525,20 @@ def reminder_selector(prefix):
         time(9, 0), tzinfo=PAKISTAN_TZ,
     )
 
-    if mode == "✅ Recommended reminders":
-        preset_labels = st.multiselect(
-            "Email me before the deadline",
-            list(REMINDER_OPTIONS),
-            default=list(REMINDER_OPTIONS),
-            key=f"{prefix}_preset_reminders",
-            help="Keep all three for strong reminders, or remove any you do not want.",
-        )
-        if preset_labels:
-            st.info("📧 CampusGuide will email you: " + ", ".join(preset_labels) + ".")
-        else:
-            st.warning("No reminder selected. CampusGuide will save the task without an email reminder.")
-    elif mode == "⏱️ My own pace":
+    mode = st.radio(
+        "Add one extra reminder at your own pace? (optional)",
+        ["No extra reminder", "⏱️ My own pace", "📅 Exact date & time"],
+        horizontal=True,
+        key=f"{prefix}_reminder_mode",
+        help="The 4 automatic reminders above are always included.",
+    )
+
+    if mode == "⏱️ My own pace":
         use_custom = True
         col1, col2 = st.columns(2)
         custom_amount = col1.number_input(
-            "Remind me this much before the deadline",
-            min_value=1, max_value=10080, value=2, step=1,
+            "Extra reminder: remind me this much before the deadline",
+            min_value=1, max_value=10080, value=1, step=1,
             key=f"{prefix}_custom_amount",
         )
         custom_unit = col2.selectbox(
@@ -517,25 +547,30 @@ def reminder_selector(prefix):
         )
         custom_minutes = int(custom_amount) * CUSTOM_UNIT_MINUTES[custom_unit]
         st.info(
-            f"📧 CampusGuide will email you {int(custom_amount)} {custom_unit} "
-            "before the deadline."
+            "📧 Automatic reminders + one extra email "
+            f"{int(custom_amount)} {custom_unit} before the deadline."
         )
-    else:
+    elif mode == "📅 Exact date & time":
         use_exact = True
         col1, col2 = st.columns(2)
         exact_date = col1.date_input(
-            "Notification date",
+            "Extra notification date",
             value=(datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
             key=f"{prefix}_exact_date",
         )
         exact_time = time_picker_12h(
-            col2, "Notification time", time(9, 0),
+            col2, "Extra notification time", time(9, 0),
             key=f"{prefix}_exact_time",
         )
         exact_at = datetime.combine(exact_date, exact_time, tzinfo=PAKISTAN_TZ)
         st.info(
-            "📧 CampusGuide will email you on "
+            "📧 Automatic reminders + one extra email on "
             f"{exact_at:%d %b %Y} at {exact_at:%I:%M %p} Pakistan time."
+        )
+    else:
+        st.info(
+            "📧 CampusGuide will email you 2 hours, 1 hour 30 minutes, "
+            "1 hour, and 30 minutes before the deadline."
         )
 
     return {
@@ -1136,7 +1171,7 @@ def show_dashboard():
                                     st.session_state.get("user_email", ""),
                                     changed_password,
                                 ),
-                                remember=True,
+                                remember=False,
                             ):
                                 st.success(
                                     "Password changed. Use the new password next "
@@ -1151,6 +1186,10 @@ def show_dashboard():
                         st.error(f"Could not change password: {exc}")
         if st.button("Log out", use_container_width=True):
             forget_login()
+            # Do not let a not-yet-deleted Remember-me cookie sign the
+            # student straight back in on the rerun after logout.
+            st.session_state["restore_tried"] = True
+            st.session_state["just_logged_out"] = True
             for key in ("user_id", "user_email", "user_name", "access_token", "refresh_token", "ai_draft", "page"):
                 st.session_state.pop(key, None)
             st.rerun()
@@ -1178,7 +1217,7 @@ if "access_token" not in st.session_state and cookie_manager is not None:
         saved_refresh_token = cookie_manager.get(COOKIE_NAME)
     except Exception:
         saved_refresh_token = None
-    if saved_refresh_token and not st.session_state.get("restore_tried"):
+    if saved_refresh_token and not st.session_state.get("restore_tried") and not st.session_state.get("just_logged_out"):
         st.session_state["restore_tried"] = True
         try:
             save_session(db.refresh_session(saved_refresh_token), remember=True)
