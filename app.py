@@ -261,53 +261,79 @@ def time_picker_12h(container, label, default, key):
     return selected
 
 def reminder_selector(prefix):
-    """Preset + fully custom notification timing, used by both forms."""
-    st.markdown("#### 🔔 Notification reminders")
-    st.caption(
-        "Choose ready-made reminders, set your own pace, or pick an exact "
-        "date and time for a notification."
+    """Simple reminder choices: recommended, own pace, or exact time."""
+    st.markdown("#### 🔔 Step 3 — When should CampusGuide remind you?")
+    st.caption("Choose one simple option. You can change it before saving.")
+    mode = st.radio(
+        "Reminder style",
+        ["✅ Recommended reminders", "⏱️ My own pace", "📅 Exact date & time"],
+        horizontal=True,
+        key=f"{prefix}_reminder_mode",
+        help="Recommended sends 1 day, 3 hours, and 30 minutes before the deadline.",
     )
-    preset_labels = st.multiselect(
-        "Ready-made reminders",
-        list(REMINDER_OPTIONS),
-        default=list(REMINDER_OPTIONS),
-        key=f"{prefix}_preset_reminders",
+
+    preset_labels = []
+    use_custom = False
+    custom_minutes = 2 * CUSTOM_UNIT_MINUTES["days"]
+    use_exact = False
+    exact_at = datetime.combine(
+        (datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
+        time(9, 0), tzinfo=PAKISTAN_TZ,
     )
-    col1, col2, col3 = st.columns([1.2, 1, 1.4])
-    custom_amount = col1.number_input(
-        "Custom amount", min_value=1, max_value=10080, value=2, step=1,
-        key=f"{prefix}_custom_amount",
-    )
-    custom_unit = col2.selectbox(
-        "Custom unit", list(CUSTOM_UNIT_MINUTES), index=2,
-        key=f"{prefix}_custom_unit",
-    )
-    use_custom = col3.checkbox(
-        "Use custom reminder before deadline",
-        key=f"{prefix}_use_custom",
-        help="Example: 2 days, 5 hours, or 45 minutes before the deadline.",
-    )
-    col4, col5, col6 = st.columns([1, 1, 1.4])
-    exact_date = col4.date_input(
-        "Exact notification date",
-        value=(datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
-        key=f"{prefix}_exact_date",
-    )
-    exact_time = time_picker_12h(
-        col5, "Exact notification time", time(9, 0),
-        key=f"{prefix}_exact_time",
-    )
-    use_exact = col6.checkbox(
-        "Use exact notification date/time",
-        key=f"{prefix}_use_exact",
-        help="The notification time must be in the future and before the deadline.",
-    )
+
+    if mode == "✅ Recommended reminders":
+        preset_labels = st.multiselect(
+            "Email me before the deadline",
+            list(REMINDER_OPTIONS),
+            default=list(REMINDER_OPTIONS),
+            key=f"{prefix}_preset_reminders",
+            help="Keep all three for strong reminders, or remove any you do not want.",
+        )
+        if preset_labels:
+            st.info("📧 CampusGuide will email you: " + ", ".join(preset_labels) + ".")
+        else:
+            st.warning("No reminder selected. CampusGuide will save the task without an email reminder.")
+    elif mode == "⏱️ My own pace":
+        use_custom = True
+        col1, col2 = st.columns(2)
+        custom_amount = col1.number_input(
+            "Remind me this much before the deadline",
+            min_value=1, max_value=10080, value=2, step=1,
+            key=f"{prefix}_custom_amount",
+        )
+        custom_unit = col2.selectbox(
+            "Unit", list(CUSTOM_UNIT_MINUTES), index=2,
+            key=f"{prefix}_custom_unit",
+        )
+        custom_minutes = int(custom_amount) * CUSTOM_UNIT_MINUTES[custom_unit]
+        st.info(
+            f"📧 CampusGuide will email you {int(custom_amount)} {custom_unit} "
+            "before the deadline."
+        )
+    else:
+        use_exact = True
+        col1, col2 = st.columns(2)
+        exact_date = col1.date_input(
+            "Notification date",
+            value=(datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
+            key=f"{prefix}_exact_date",
+        )
+        exact_time = time_picker_12h(
+            col2, "Notification time", time(9, 0),
+            key=f"{prefix}_exact_time",
+        )
+        exact_at = datetime.combine(exact_date, exact_time, tzinfo=PAKISTAN_TZ)
+        st.info(
+            "📧 CampusGuide will email you on "
+            f"{exact_at:%d %b %Y} at {exact_at:%I:%M %p} Pakistan time."
+        )
+
     return {
         "preset_labels": preset_labels,
         "use_custom": use_custom,
-        "custom_minutes": int(custom_amount) * CUSTOM_UNIT_MINUTES[custom_unit],
+        "custom_minutes": custom_minutes,
         "use_exact": use_exact,
-        "exact_at": datetime.combine(exact_date, exact_time, tzinfo=PAKISTAN_TZ),
+        "exact_at": exact_at,
     }
 
 
@@ -407,28 +433,49 @@ def show_ai_quick_add():
 
     st.success("I understood this. Please check it before saving:")
     types = ["assignment", "quiz", "project", "presentation", "exam", "class", "other"]
-    with st.form("ai_confirm_form"):
-        title = st.text_input("Task title *", value=draft["title"])
-        col1, col2 = st.columns(2)
-        task_type = col1.selectbox(
-            "Type", types, index=types.index(draft["task_type"]),
-            format_func=lambda value: f"{TYPE_ICONS[value]} {value.title()}",
-        )
-        subject = col2.text_input("Subject", value=draft["subject"] or "")
-        description = st.text_area("Details (optional)", value=draft["description"] or "")
-        col3, col4 = st.columns(2)
-        deadline_date = col3.date_input("Deadline date", value=draft["deadline"].date())
-        deadline_time = time_picker_12h(
-            col4, "Deadline time (Pakistan)", draft["deadline"].time(),
-            key="ai_deadline_time",
-        )
-        priority = st.select_slider(
-            "Priority", options=["low", "medium", "high"], value=draft["priority"]
-        )
-        reminder_selection = reminder_selector("ai")
-        col_save, col_discard = st.columns(2)
-        save = col_save.form_submit_button("✅ Confirm and save task")
-        discard = col_discard.form_submit_button("🗑 Discard draft")
+    st.markdown("#### ✏️ Step 1 — Check the task")
+    title = st.text_input(
+        "What do you need to complete? *", value=draft["title"],
+        placeholder="e.g. Machine Learning quiz", key="ai_title",
+    )
+    col1, col2 = st.columns(2)
+    task_type = col1.selectbox(
+        "Task type", types, index=types.index(draft["task_type"]),
+        format_func=lambda value: f"{TYPE_ICONS[value]} {value.title()}",
+        key="ai_task_type",
+    )
+    subject = col2.text_input(
+        "Subject (optional)", value=draft["subject"] or "",
+        placeholder="e.g. Machine Learning", key="ai_subject",
+    )
+    description = st.text_area(
+        "Anything important? (optional)", value=draft["description"] or "",
+        placeholder="Room, chapters, submission instructions…", key="ai_description",
+    )
+    st.markdown("#### ⏰ Step 2 — When is it due?")
+    col3, col4 = st.columns(2)
+    deadline_date = col3.date_input(
+        "Deadline date", value=draft["deadline"].date(), key="ai_deadline_date"
+    )
+    deadline_time = time_picker_12h(
+        col4, "Deadline time (Pakistan)", draft["deadline"].time(),
+        key="ai_deadline_time",
+    )
+    priority = st.radio(
+        "How important is it?", ["low", "medium", "high"],
+        index=["low", "medium", "high"].index(draft["priority"]),
+        horizontal=True, key="ai_priority",
+        format_func=lambda value: {"low": "🟢 Low", "medium": "🟡 Medium", "high": "🔴 High"}[value],
+    )
+    reminder_selection = reminder_selector("ai")
+    deadline_preview = datetime.combine(deadline_date, deadline_time, tzinfo=PAKISTAN_TZ)
+    st.success(
+        f"📌 Ready to save: **{title.strip() or 'Untitled task'}** — due "
+        f"{deadline_preview:%d %b %Y} at {deadline_preview:%I:%M %p} Pakistan time."
+    )
+    col_save, col_discard = st.columns(2)
+    save = col_save.button("✅ Confirm and save task", type="primary", use_container_width=True)
+    discard = col_discard.button("🗑 Discard draft", use_container_width=True)
 
     if discard:
         st.session_state.pop("ai_draft", None)
@@ -465,53 +512,86 @@ def show_add_task_form():
         <div class="section-card">
             <div class="section-title">➕ Add a new task</div>
             <div class="section-subtitle">
-                Add it once here. CampusGuide will keep it on your dashboard
-                and save your email reminder choices.
+                Three easy steps: write the task, choose the deadline,
+                then choose when CampusGuide should email you.
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    with st.form("add_task_form", clear_on_submit=True):
-        title = st.text_input(
-            "Task title *", placeholder="e.g. Machine Learning quiz"
-        )
-        col1, col2 = st.columns(2)
-        task_type = col1.selectbox(
-            "Type",
-            ["assignment", "quiz", "project", "presentation", "exam", "class", "other"],
-            format_func=lambda value: f"{TYPE_ICONS[value]} {value.title()}",
-        )
-        subject = col2.text_input("Subject", placeholder="e.g. Machine Learning")
-        description = st.text_area(
-            "Details (optional)",
-            placeholder="Room, chapters, submission instructions…",
-        )
-        col3, col4 = st.columns(2)
-        deadline_date = col3.date_input(
-            "Deadline date",
-            value=(datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
-        )
-        deadline_time = time_picker_12h(
-            col4, "Deadline time (Pakistan)", time(23, 59),
-            key="manual_deadline_time",
-        )
-        priority = st.select_slider(
-            "Priority", options=["low", "medium", "high"], value="medium"
-        )
-        reminder_selection = reminder_selector("manual")
-        submitted = st.form_submit_button("✨ Add task to my dashboard")
+    version = st.session_state.get("manual_form_version", 0)
+    prefix = f"manual_{version}"
 
+    st.markdown("#### ✏️ Step 1 — What do you need to complete?")
+    title = st.text_input(
+        "Task title *", placeholder="e.g. Machine Learning quiz",
+        key=f"{prefix}_title",
+        help="Write it the way your teacher announced it.",
+    )
+    col1, col2 = st.columns(2)
+    task_type = col1.selectbox(
+        "Task type",
+        ["assignment", "quiz", "project", "presentation", "exam", "class", "other"],
+        format_func=lambda value: f"{TYPE_ICONS[value]} {value.title()}",
+        key=f"{prefix}_task_type",
+    )
+    subject = col2.text_input(
+        "Subject (optional)", placeholder="e.g. Machine Learning",
+        key=f"{prefix}_subject",
+    )
+    description = st.text_area(
+        "Anything important? (optional)",
+        placeholder="Room, chapters, submission instructions…",
+        key=f"{prefix}_description",
+    )
+
+    st.markdown("#### ⏰ Step 2 — When is it due?")
+    today_pk = datetime.now(PAKISTAN_TZ).date()
+    quick_day = st.radio(
+        "Deadline day", ["Today", "Tomorrow", "Choose a date"],
+        index=1, horizontal=True, key=f"{prefix}_quick_day",
+    )
+    col3, col4 = st.columns(2)
+    if quick_day == "Choose a date":
+        deadline_date = col3.date_input(
+            "Deadline date", value=today_pk + timedelta(days=1),
+            min_value=today_pk, key=f"{prefix}_deadline_date",
+        )
+    else:
+        deadline_date = today_pk if quick_day == "Today" else today_pk + timedelta(days=1)
+        col3.info(f"📅 Deadline date: {deadline_date:%A, %d %b %Y}")
+    deadline_time = time_picker_12h(
+        col4, "Deadline time (Pakistan)", time(23, 59),
+        key=f"{prefix}_deadline_time",
+    )
+    priority = st.radio(
+        "How important is it?", ["low", "medium", "high"], index=1,
+        horizontal=True, key=f"{prefix}_priority",
+        format_func=lambda value: {"low": "🟢 Low", "medium": "🟡 Medium", "high": "🔴 High"}[value],
+    )
+
+    reminder_selection = reminder_selector(prefix)
+    deadline_pk = datetime.combine(deadline_date, deadline_time, tzinfo=PAKISTAN_TZ)
+
+    if title.strip():
+        st.success(
+            f"📌 Ready to save: **{title.strip()}** — due {deadline_pk:%d %b %Y} "
+            f"at {deadline_pk:%I:%M %p} Pakistan time."
+        )
+    else:
+        st.info("👆 Write a task title above, then save it with the button below.")
+    if deadline_pk <= datetime.now(PAKISTAN_TZ):
+        st.warning("⚠️ This deadline is already in the past. Please choose a future date or time.")
+
+    submitted = st.button(
+        "✨ Save task & set my reminders", type="primary", use_container_width=True
+    )
     if not submitted:
         return
     if not title.strip():
         st.error("Please write a title for the task.")
         return
-
-    deadline_pk = datetime.combine(
-        deadline_date, deadline_time, tzinfo=PAKISTAN_TZ
-    )
     if deadline_pk <= datetime.now(PAKISTAN_TZ):
         st.error("That deadline is in the past. Please choose a future date and time.")
         return
@@ -525,6 +605,7 @@ def show_add_task_form():
         st.error(f"Could not add the task: {exc}")
         return
 
+    st.session_state["manual_form_version"] = version + 1
     message = f"Added: {title.strip()} — {deadline_pk:%d %b %Y, %I:%M %p} Pakistan time."
     if skipped:
         message += f" {skipped} reminder(s) were skipped because their time had already passed."
@@ -742,7 +823,7 @@ def reminder_label(minutes):
 def show_reminders_page(tasks):
     hero(
         "🔔 Reminders",
-        "Every notification you scheduled, including your custom timings. Email sending is connected in Step 6.",
+        "Every email notification you scheduled, including your custom timings.",
         "Reminders module",
     )
     try:
