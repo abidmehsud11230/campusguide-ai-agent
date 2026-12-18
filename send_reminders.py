@@ -148,32 +148,87 @@ def main():
             task_type = (task.get("task_type") or "task").title()
             timing = reminder_timing(reminder.get("remind_before_minutes", 0))
 
-            email_subject = f"⏰ Reminder: {title} — {deadline_text}"
+            minutes_before = reminder.get("remind_before_minutes", 0) or 0
+            if minutes_before <= 60:
+                urgency = "🚨 URGENT — finish it now"
+                urgency_color = "#fb7185"
+                action_line = (
+                    "Time is almost up. Stop other work and complete this task now, "
+                    "before the deadline below."
+                )
+            elif minutes_before <= 180:
+                urgency = "⏰ ACTION NEEDED TODAY"
+                urgency_color = "#fbbf24"
+                action_line = (
+                    "Do not leave this for the last minute. Start now and complete "
+                    "this task before the deadline below."
+                )
+            else:
+                urgency = "📌 PLAN AHEAD — do not forget"
+                urgency_color = "#2dd4bf"
+                action_line = (
+                    "This is your reminder that you should complete this task before "
+                    "the deadline below. Plan your time now so it does not become "
+                    "a last-minute rush."
+                )
+
+            priority = (task.get("priority") or "medium").title()
+            description = (task.get("description") or "").strip()
+            email_subject = f"🚨 Complete before {deadline_text}: {title}"
             text = (
                 f"Assalamualaikum {name},\n\n"
-                f"This is your CampusGuide reminder ({timing}).\n\n"
+                f"{urgency}\n\n"
+                f"This is a reminder for you: you should complete \"{title}\" "
+                f"before {deadline_text} Pakistan time.\n\n"
+                f"{action_line}\n\n"
                 f"Task: {title}\n"
                 f"Type: {task_type}\n"
                 f"Subject: {subject}\n"
-                f"Deadline: {deadline_text} Pakistan time\n\n"
-                "You have got this. Open CampusGuide to see your dashboard.\n"
+                f"Priority: {priority}\n"
+                f"Deadline: {deadline_text} Pakistan time\n"
+                f"Reminder timing: {timing}\n"
+            )
+            if description:
+                text += f"Details: {description}\n"
+            text += (
+                "\nOpen CampusGuide, check your dashboard, and mark the task "
+                "completed when you finish it.\n"
+                "You have got this — one focused step at a time.\n"
+            )
+            description_html = (
+                f"<p><b>Details:</b> {escape(description)}</p>" if description else ""
             )
             html = f"""
             <div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;
                         padding:28px;border-radius:20px;background:#0b1728;color:#f8fafc">
-              <h1 style="margin:0 0 8px">🎓 CampusGuide Reminder</h1>
-              <p style="color:#cbd5e1">Assalamualaikum {escape(name)}, this is your
-              reminder ({escape(timing)}).</p>
-              <div style="background:#13233a;border:1px solid #2dd4bf;border-radius:16px;padding:20px">
-                <h2 style="margin-top:0">{escape(title)}</h2>
-                <p><b>Type:</b> {escape(task_type)}<br>
-                   <b>Subject:</b> {escape(subject)}<br>
-                   <b>Deadline:</b> {escape(deadline_text)} Pakistan time</p>
+              <div style="background:{urgency_color};color:#111827;border-radius:14px;
+                          padding:14px 18px;font-weight:800;font-size:18px">
+                {escape(urgency)}
               </div>
-              <p style="color:#cbd5e1">You have got this. Open CampusGuide to see your dashboard.</p>
+              <h1 style="margin:20px 0 8px">🎓 CampusGuide Reminder</h1>
+              <p style="color:#e2e8f0;font-size:17px;line-height:1.55">
+                Assalamualaikum {escape(name)}, this is a reminder for you:
+                <b>you should complete “{escape(title)}” before
+                {escape(deadline_text)} Pakistan time.</b>
+              </p>
+              <p style="color:#cbd5e1;line-height:1.55">{escape(action_line)}</p>
+              <div style="background:#13233a;border:2px solid {urgency_color};
+                          border-radius:16px;padding:20px">
+                <h2 style="margin-top:0">{escape(title)}</h2>
+                <p style="line-height:1.7"><b>Type:</b> {escape(task_type)}<br>
+                   <b>Subject:</b> {escape(subject)}<br>
+                   <b>Priority:</b> {escape(priority)}<br>
+                   <b>Deadline:</b> {escape(deadline_text)} Pakistan time<br>
+                   <b>Reminder:</b> {escape(timing)}</p>
+                {description_html}
+              </div>
+              <p style="color:#cbd5e1;line-height:1.55">
+                Open CampusGuide, check your dashboard, and mark the task
+                completed when you finish it. You have got this — one focused
+                step at a time.
+              </p>
             </div>
             """
-
             result = send_email(
                 resend_key, email_from, profile["email"],
                 email_subject, html, text,
