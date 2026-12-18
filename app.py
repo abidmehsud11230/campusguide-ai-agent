@@ -185,6 +185,10 @@ def show_auth():
                     st.error(f"Login failed: {exc}")
 
         with signup_tab:
+            st.caption(
+                "Create your account once. If email confirmation is enabled, "
+                "CampusGuide will ask you to verify your email before logging in."
+            )
             with st.form("signup_form"):
                 full_name = st.text_input("Full name", key="signup_name")
                 email = st.text_input("Email", key="signup_email")
@@ -193,19 +197,72 @@ def show_auth():
                     type="password",
                     key="signup_password",
                 )
+                confirm_password = st.text_input(
+                    "Confirm password", type="password", key="signup_confirm_password"
+                )
                 submitted = st.form_submit_button("Create my free account")
+
             if submitted:
-                try:
-                    response = db.sign_up(full_name.strip(), email.strip(), password)
-                    if save_session(response, full_name.strip()):
-                        st.success("Account created. Welcome to CampusGuide!")
-                        st.rerun()
-                    else:
-                        st.info(
-                            "Account created. Please confirm your email, then log in."
+                clean_name = full_name.strip()
+                clean_email = email.strip().lower()
+                if not clean_name:
+                    st.error("Please write your full name.")
+                elif "@" not in clean_email or "." not in clean_email.split("@")[-1]:
+                    st.error("Please write a valid email address.")
+                elif len(password) < 6:
+                    st.error("Password must be at least 6 characters.")
+                elif password != confirm_password:
+                    st.error("Passwords do not match. Please type the same password twice.")
+                else:
+                    try:
+                        response = db.sign_up(clean_name, clean_email, password)
+                        user = getattr(response, "user", None)
+                        identities = getattr(user, "identities", None) if user else None
+                        # Supabase returns an empty identities list when the email
+                        # is already registered and confirmation is enabled.
+                        if user is not None and identities == []:
+                            st.warning(
+                                "⚠️ This email is already registered. "
+                                "Please go to the Log in tab and sign in instead. "
+                                "Do not create another account with the same email."
+                            )
+                        elif save_session(response, clean_name):
+                            st.success("Account created. Welcome to CampusGuide!")
+                            st.rerun()
+                        else:
+                            st.session_state["pending_confirmation_email"] = clean_email
+                            st.info(
+                                "Account created. Please check your Gmail inbox and spam "
+                                "for the confirmation email, click the link, then log in."
+                            )
+                    except Exception as exc:
+                        message = str(exc)
+                        lower = message.lower()
+                        if "already registered" in lower or "already exists" in lower:
+                            st.warning(
+                                "⚠️ This email is already registered. "
+                                "Please go to the Log in tab and sign in instead."
+                            )
+                        elif "rate limit" in lower or "too many" in lower:
+                            st.error(
+                                "Too many confirmation emails were requested. "
+                                "Please wait a few minutes and try again."
+                            )
+                        else:
+                            st.error(f"Sign-up failed: {message}")
+
+            pending_email = st.session_state.get("pending_confirmation_email")
+            if pending_email:
+                st.caption(f"Waiting for confirmation for: {pending_email}")
+                if st.button("📩 Resend confirmation email"):
+                    try:
+                        db.resend_confirmation(pending_email)
+                        st.success(
+                            "Confirmation email requested again. Please check inbox, "
+                            "spam, and All Mail in Gmail."
                         )
-                except Exception as exc:
-                    st.error(f"Sign-up failed: {exc}")
+                    except Exception as exc:
+                        st.error(f"Could not resend confirmation email: {exc}")
 
 
 def parse_deadline(value):
