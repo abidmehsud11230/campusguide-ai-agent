@@ -35,6 +35,14 @@ def resend_confirmation(email):
     return _client().auth.resend({"type": "signup", "email": email})
 
 
+def refresh_session(refresh_token):
+    return _client().auth.refresh_session(refresh_token)
+
+
+def reset_password(email):
+    return _client().auth.reset_password_for_email(email)
+
+
 def sign_in(email, password):
     return _client().auth.sign_in_with_password(
         {"email": email, "password": password}
