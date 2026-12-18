@@ -2,19 +2,33 @@
 
 Run by GitHub Actions every 5 minutes. It reads due reminders from
 Supabase with the secret/service-role key (environment variable only),
-sends email through Resend, and marks each reminder sent/failed/cancelled.
+sends email, and marks each reminder sent/failed/cancelled.
+
+Email provider (choose ONE):
+  A) Gmail — free, no domain needed, can email every student.
+     Set GMAIL_ADDRESS + GMAIL_APP_PASSWORD (a Google App Password,
+     NOT the normal Gmail password). If both are set, Gmail is used.
+  B) Resend — set RESEND_API_KEY. With the test sender
+     onboarding@resend.dev it can only email the Resend account owner;
+     emailing all students needs a verified domain.
 
 Required environment variables:
     SUPABASE_URL
     SUPABASE_SERVICE_ROLE_KEY   (Supabase secret key — never in the app)
-    RESEND_API_KEY
 Optional:
-    EMAIL_FROM                  (default: CampusGuide <onboarding@resend.dev>)
+    GMAIL_ADDRESS               (dedicated CampusGuide Gmail recommended)
+    GMAIL_APP_PASSWORD          (16-character Google App Password)
+    RESEND_API_KEY
+    EMAIL_FROM                  (Resend only; default test sender)
 """
 
 import json
 import os
+import smtplib
+import ssl
 import sys
+from email.message import EmailMessage
+from email.utils import formataddr
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -81,13 +95,39 @@ def send_email(api_key, email_from, to_email, subject, html, text):
         raise RuntimeError(f"Resend error {exc.code}: {body}") from exc
 
 
+def send_email_gmail(gmail_address, app_password, to_email, subject, html, text):
+    """Send through Gmail SMTP. Works to any student address, no domain."""
+    message = EmailMessage()
+    message["From"] = formataddr(("CampusGuide", gmail_address))
+    message["To"] = to_email
+    message["Subject"] = subject
+    message.set_content(text)
+    message.add_alternative(html, subtype="html")
+    context = ssl.create_default_context()
+    # App passwords are shown in groups of 4; spaces are not part of it.
+    password = app_password.replace(" ", "")
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context, timeout=30) as server:
+        server.login(gmail_address, password)
+        server.send_message(message)
+    return {"id": "gmail-ok"}
+
+
 def main():
     supabase_url = require_env("SUPABASE_URL")
     service_key = require_env("SUPABASE_SERVICE_ROLE_KEY")
-    resend_key = require_env("RESEND_API_KEY")
+    gmail_address = os.environ.get("GMAIL_ADDRESS", "").strip()
+    gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
+    resend_key = os.environ.get("RESEND_API_KEY", "").strip()
     email_from = os.environ.get(
         "EMAIL_FROM", "CampusGuide <onboarding@resend.dev>"
     ).strip()
+    use_gmail = bool(gmail_address and gmail_app_password)
+    if not use_gmail and not resend_key:
+        raise RuntimeError(
+            "No email provider configured: set GMAIL_ADDRESS + "
+            "GMAIL_APP_PASSWORD, or RESEND_API_KEY."
+        )
+    print(f"Email provider: {'Gmail' if use_gmail else 'Resend'}")
 
     client = create_client(supabase_url, service_key)
     now = datetime.now(timezone.utc)
@@ -229,10 +269,16 @@ def main():
               </p>
             </div>
             """
-            result = send_email(
-                resend_key, email_from, profile["email"],
-                email_subject, html, text,
-            )
+            if use_gmail:
+                result = send_email_gmail(
+                    gmail_address, gmail_app_password, profile["email"],
+                    email_subject, html, text,
+                )
+            else:
+                result = send_email(
+                    resend_key, email_from, profile["email"],
+                    email_subject, html, text,
+                )
             client.table("reminders").update(
                 {"status": "sent", "sent_at": now.isoformat()}
             ).eq("id", reminder_id).execute()
