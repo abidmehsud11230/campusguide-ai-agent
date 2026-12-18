@@ -30,6 +30,11 @@ def sign_up(full_name, email, password):
     )
 
 
+def resend_confirmation(email):
+    """Resend the Supabase sign-up confirmation email."""
+    return _client().auth.resend({"type": "signup", "email": email})
+
+
 def sign_in(email, password):
     return _client().auth.sign_in_with_password(
         {"email": email, "password": password}
