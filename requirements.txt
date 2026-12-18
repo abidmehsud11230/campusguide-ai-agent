@@ -1,0 +1,5 @@
+streamlit
+supabase
+groq
+resend
+python-dateutil

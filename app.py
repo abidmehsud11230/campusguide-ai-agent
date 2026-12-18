@@ -1,0 +1,828 @@
+"""CampusGuide AI Agent — Dashboard v2.
+
+Navbar modules: Dashboard, Add Task, My Tasks, Reminders.
+Manual + Groq AI task creation, custom notification timing,
+task table/cards, and complete/reopen/delete.
+Deadlines are entered and displayed in Pakistan time.
+"""
+
+from datetime import date, datetime, time, timedelta, timezone
+from html import escape
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+from dateutil import parser as date_parser
+
+import agent
+import db
+
+PAKISTAN_TZ = ZoneInfo("Asia/Karachi")
+REMINDER_OPTIONS = {
+    "1 day before": 1440,
+    "3 hours before": 180,
+    "30 minutes before": 30,
+}
+TYPE_ICONS = {
+    "assignment": "📝",
+    "quiz": "🧠",
+    "project": "🚀",
+    "presentation": "🎤",
+    "exam": "📚",
+    "class": "🏫",
+    "other": "📌",
+}
+PRIORITY_STYLE = {
+    "high": ("#fb7185", "High"),
+    "medium": ("#fbbf24", "Medium"),
+    "low": ("#34d399", "Low"),
+}
+
+st.set_page_config(
+    page_title="CampusGuide AI Agent",
+    page_icon="🎓",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background:
+            radial-gradient(circle at top left, rgba(45,212,191,.20), transparent 34rem),
+            radial-gradient(circle at top right, rgba(99,102,241,.24), transparent 36rem),
+            linear-gradient(145deg, #07111f 0%, #0b1728 48%, #101827 100%);
+        color: #f8fafc;
+    }
+    .block-container { max-width: 1280px; padding-top: 2rem; padding-bottom: 3rem; }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, rgba(8,47,73,.96), rgba(15,23,42,.98));
+        border-right: 1px solid rgba(148,163,184,.18);
+    }
+    .hero {
+        padding: 2rem 2.2rem;
+        border: 1px solid rgba(148,163,184,.22);
+        border-radius: 28px;
+        background: linear-gradient(120deg, rgba(13,148,136,.30), rgba(37,99,235,.24), rgba(124,58,237,.22));
+        box-shadow: 0 24px 60px rgba(0,0,0,.28);
+        margin-bottom: 1.4rem;
+    }
+    .hero h1 { font-size: clamp(2.2rem, 5vw, 4rem); line-height: 1.05; margin: 0 0 .7rem; }
+    .hero p { color: #dbeafe; font-size: 1.08rem; margin: 0; max-width: 820px; }
+    .eyebrow {
+        display: inline-block; padding: .35rem .75rem; border-radius: 999px;
+        background: rgba(45,212,191,.16); color: #5eead4;
+        border: 1px solid rgba(45,212,191,.35); font-weight: 700;
+        letter-spacing: .04em; text-transform: uppercase; font-size: .78rem;
+        margin-bottom: 1rem;
+    }
+    .metric-card {
+        min-height: 132px; padding: 1.25rem; border-radius: 22px;
+        background: rgba(15,23,42,.72); border: 1px solid rgba(148,163,184,.20);
+        box-shadow: 0 16px 38px rgba(0,0,0,.20);
+    }
+    .metric-icon { font-size: 1.7rem; }
+    .metric-number { font-size: 2.5rem; font-weight: 850; line-height: 1; margin: .45rem 0 .25rem; }
+    .metric-label { color: #cbd5e1; font-weight: 650; }
+    .section-card {
+        padding: 1.35rem 1.45rem; border-radius: 24px;
+        background: rgba(15,23,42,.66); border: 1px solid rgba(148,163,184,.20);
+        box-shadow: 0 18px 44px rgba(0,0,0,.20); margin-bottom: 1rem;
+    }
+    .section-title { font-size: 1.55rem; font-weight: 800; margin-bottom: .35rem; }
+    .section-subtitle { color: #cbd5e1; margin-bottom: .4rem; }
+    .task-card {
+        padding: 1.1rem 1.2rem; border-radius: 20px; margin: .8rem 0 .45rem;
+        background: linear-gradient(135deg, rgba(30,41,59,.92), rgba(15,23,42,.88));
+        border: 1px solid rgba(148,163,184,.22);
+        border-left: 6px solid #2dd4bf;
+    }
+    .task-title { font-size: 1.18rem; font-weight: 800; margin-bottom: .35rem; }
+    .task-meta { color: #cbd5e1; line-height: 1.65; }
+    .pill {
+        display: inline-block; padding: .18rem .58rem; border-radius: 999px;
+        background: rgba(148,163,184,.14); border: 1px solid rgba(148,163,184,.25);
+        margin-right: .35rem; font-size: .84rem; font-weight: 700;
+    }
+    .empty {
+        text-align: center; padding: 2.4rem 1.2rem; border-radius: 24px;
+        border: 1px dashed rgba(94,234,212,.45); background: rgba(13,148,136,.10);
+    }
+    .empty-icon { font-size: 3rem; }
+    div[data-testid="stForm"] {
+        border: 1px solid rgba(94,234,212,.28); border-radius: 24px;
+        padding: 1.25rem; background: rgba(15,23,42,.68);
+        box-shadow: 0 18px 44px rgba(0,0,0,.20);
+    }
+    .stButton > button, .stFormSubmitButton > button {
+        border-radius: 14px; font-weight: 750; min-height: 2.75rem;
+    }
+    .stFormSubmitButton > button {
+        background: linear-gradient(90deg, #0d9488, #2563eb); color: white; border: 0;
+    }
+    input, textarea, [data-baseweb="select"] > div { border-radius: 12px !important; }
+    [data-testid="stSidebar"] .stButton > button { text-align: left; justify-content: flex-start; }
+    [data-testid="stDataFrame"] { border-radius: 18px; overflow: hidden; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def hero(title, subtitle, eyebrow="CampusGuide AI Agent"):
+    st.markdown(
+        f"""
+        <div class="hero">
+            <div class="eyebrow">{escape(eyebrow)}</div>
+            <h1>{escape(title)}</h1>
+            <p>{escape(subtitle)}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def save_session(auth_response, full_name=""):
+    user = auth_response.user
+    session = auth_response.session
+    if user is None or session is None:
+        return False
+    st.session_state["user_id"] = user.id
+    st.session_state["user_email"] = user.email
+    st.session_state["access_token"] = session.access_token
+    name = full_name or (user.user_metadata or {}).get("full_name", "")
+    st.session_state["user_name"] = name
+    db.upsert_profile(session.access_token, user.id, user.email, name)
+    return True
+
+
+def show_auth():
+    hero(
+        "🎓 Never miss a campus deadline again",
+        "Assignments, quizzes, projects and presentations — organised in one "
+        "beautiful dashboard, with email reminders before every deadline.",
+        "Your personal student guide",
+    )
+    left, middle, right = st.columns([1, 1.35, 1])
+    with middle:
+        login_tab, signup_tab = st.tabs(["🔐 Log in", "✨ Sign up"])
+
+        with login_tab:
+            with st.form("login_form"):
+                email = st.text_input("Email", key="login_email")
+                password = st.text_input(
+                    "Password", type="password", key="login_password"
+                )
+                submitted = st.form_submit_button("Log in to my dashboard")
+            if submitted:
+                try:
+                    if save_session(db.sign_in(email.strip(), password)):
+                        st.success("Welcome back!")
+                        st.rerun()
+                    else:
+                        st.error("Login failed. Please check your email and password.")
+                except Exception as exc:
+                    st.error(f"Login failed: {exc}")
+
+        with signup_tab:
+            with st.form("signup_form"):
+                full_name = st.text_input("Full name", key="signup_name")
+                email = st.text_input("Email", key="signup_email")
+                password = st.text_input(
+                    "Create a password (at least 6 characters)",
+                    type="password",
+                    key="signup_password",
+                )
+                submitted = st.form_submit_button("Create my free account")
+            if submitted:
+                try:
+                    response = db.sign_up(full_name.strip(), email.strip(), password)
+                    if save_session(response, full_name.strip()):
+                        st.success("Account created. Welcome to CampusGuide!")
+                        st.rerun()
+                    else:
+                        st.info(
+                            "Account created. Please confirm your email, then log in."
+                        )
+                except Exception as exc:
+                    st.error(f"Sign-up failed: {exc}")
+
+
+def parse_deadline(value):
+    try:
+        parsed = date_parser.isoparse(str(value))
+    except Exception:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def relative_deadline(deadline, now):
+    if deadline is None:
+        return "No deadline"
+    seconds = (deadline - now).total_seconds()
+    if seconds < 0:
+        days = abs(seconds) / 86400
+        return "Overdue" if days < 1 else f"{int(days)} day(s) overdue"
+    if seconds < 3600:
+        return f"In {max(1, int(seconds // 60))} minute(s)"
+    if seconds < 86400:
+        return f"In {int(seconds // 3600)} hour(s)"
+    days = int(seconds // 86400)
+    return "Tomorrow" if days == 1 else f"In {days} day(s)"
+
+
+CUSTOM_UNIT_MINUTES = {"minutes": 1, "hours": 60, "days": 1440, "weeks": 10080}
+
+
+
+def time_picker_12h(container, label, default, key):
+    """Clear 12-hour time picker with explicit AM/PM selection."""
+    container.markdown(f"**{label}**")
+    default_hour = default.hour % 12 or 12
+    default_period = "AM" if default.hour < 12 else "PM"
+    col_hour, col_minute, col_period = container.columns(3)
+    hour = col_hour.selectbox(
+        "Hour", list(range(1, 13)), index=default_hour - 1,
+        key=f"{key}_hour",
+    )
+    minute = col_minute.number_input(
+        "Minute", min_value=0, max_value=59, value=default.minute, step=1,
+        key=f"{key}_minute",
+    )
+    period = col_period.selectbox(
+        "AM / PM", ["AM", "PM"], index=0 if default_period == "AM" else 1,
+        key=f"{key}_period",
+    )
+    hour_24 = hour % 12 + (12 if period == "PM" else 0)
+    selected = time(hour_24, int(minute))
+    container.caption(f"Selected: {selected:%I:%M %p} Pakistan time")
+    return selected
+
+def reminder_selector(prefix):
+    """Preset + fully custom notification timing, used by both forms."""
+    st.markdown("#### 🔔 Notification reminders")
+    st.caption(
+        "Choose ready-made reminders, set your own pace, or pick an exact "
+        "date and time for a notification."
+    )
+    preset_labels = st.multiselect(
+        "Ready-made reminders",
+        list(REMINDER_OPTIONS),
+        default=list(REMINDER_OPTIONS),
+        key=f"{prefix}_preset_reminders",
+    )
+    col1, col2, col3 = st.columns([1.2, 1, 1.4])
+    custom_amount = col1.number_input(
+        "Custom amount", min_value=1, max_value=10080, value=2, step=1,
+        key=f"{prefix}_custom_amount",
+    )
+    custom_unit = col2.selectbox(
+        "Custom unit", list(CUSTOM_UNIT_MINUTES), index=2,
+        key=f"{prefix}_custom_unit",
+    )
+    use_custom = col3.checkbox(
+        "Use custom reminder before deadline",
+        key=f"{prefix}_use_custom",
+        help="Example: 2 days, 5 hours, or 45 minutes before the deadline.",
+    )
+    col4, col5, col6 = st.columns([1, 1, 1.4])
+    exact_date = col4.date_input(
+        "Exact notification date",
+        value=(datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
+        key=f"{prefix}_exact_date",
+    )
+    exact_time = time_picker_12h(
+        col5, "Exact notification time", time(9, 0),
+        key=f"{prefix}_exact_time",
+    )
+    use_exact = col6.checkbox(
+        "Use exact notification date/time",
+        key=f"{prefix}_use_exact",
+        help="The notification time must be in the future and before the deadline.",
+    )
+    return {
+        "preset_labels": preset_labels,
+        "use_custom": use_custom,
+        "custom_minutes": int(custom_amount) * CUSTOM_UNIT_MINUTES[custom_unit],
+        "use_exact": use_exact,
+        "exact_at": datetime.combine(exact_date, exact_time, tzinfo=PAKISTAN_TZ),
+    }
+
+
+def build_reminder_rows(deadline_pk, selection):
+    """Validate reminder choices. Returns (rows, skipped_count)."""
+    minutes_values = [REMINDER_OPTIONS[label] for label in selection["preset_labels"]]
+    if selection["use_custom"]:
+        minutes_values.append(selection["custom_minutes"])
+    if selection["use_exact"]:
+        exact_at = selection["exact_at"]
+        if exact_at <= datetime.now(PAKISTAN_TZ):
+            raise ValueError("Your exact notification time is in the past.")
+        if exact_at >= deadline_pk:
+            raise ValueError("Your exact notification must be before the deadline.")
+        minutes_values.append(round((deadline_pk - exact_at).total_seconds() / 60))
+
+    rows = []
+    skipped = 0
+    now_pk = datetime.now(PAKISTAN_TZ)
+    for minutes in sorted(set(minutes_values), reverse=True):
+        scheduled = deadline_pk - timedelta(minutes=minutes)
+        if scheduled <= now_pk:
+            skipped += 1
+            continue
+        rows.append(
+            {
+                "remind_before_minutes": minutes,
+                "scheduled_for": scheduled.astimezone(timezone.utc).isoformat(),
+            }
+        )
+    return rows, skipped
+
+
+def save_task_with_reminders(title, task_type, subject, description,
+                             deadline_pk, priority, reminder_selection):
+    """Save one confirmed task plus reminders. Returns skipped count."""
+    reminder_rows, skipped = build_reminder_rows(deadline_pk, reminder_selection)
+    task = db.create_task(
+        st.session_state["access_token"],
+        st.session_state["user_id"],
+        {
+            "title": title.strip(),
+            "task_type": task_type,
+            "subject": subject.strip() or None,
+            "description": description.strip() or None,
+            "deadline": deadline_pk.astimezone(timezone.utc).isoformat(),
+            "priority": priority,
+        },
+    )
+    db.create_reminders(
+        st.session_state["access_token"],
+        st.session_state["user_id"],
+        task["id"],
+        reminder_rows,
+    )
+    return skipped
+
+
+def show_ai_quick_add():
+    st.markdown(
+        """
+        <div class="section-card">
+            <div class="section-title">🤖 Add with AI</div>
+            <div class="section-subtitle">
+                Write one sentence. CampusGuide will understand it, show you
+                a draft, and save it only after you confirm.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.form("ai_quick_add_form"):
+        sentence = st.text_area(
+            "Your task in one sentence",
+            placeholder="e.g. ML quiz Friday 10 AM  ·  kal 2 baje Physics assignment submit karna hai",
+        )
+        submitted = st.form_submit_button("🧠 Understand with AI")
+
+    if submitted:
+        try:
+            with st.spinner("CampusGuide is understanding your task…"):
+                draft = agent.parse_task_text(
+                    sentence,
+                    st.secrets.get("GROQ_API_KEY", ""),
+                    st.secrets.get("GROQ_MODEL", "openai/gpt-oss-120b"),
+                )
+            st.session_state["ai_draft"] = draft
+        except Exception as exc:
+            st.session_state.pop("ai_draft", None)
+            st.error(str(exc))
+
+    draft = st.session_state.get("ai_draft")
+    if not draft:
+        st.caption("Tip: always include the day and time, like “Friday 10 AM”.")
+        return
+
+    st.success("I understood this. Please check it before saving:")
+    types = ["assignment", "quiz", "project", "presentation", "exam", "class", "other"]
+    with st.form("ai_confirm_form"):
+        title = st.text_input("Task title *", value=draft["title"])
+        col1, col2 = st.columns(2)
+        task_type = col1.selectbox(
+            "Type", types, index=types.index(draft["task_type"]),
+            format_func=lambda value: f"{TYPE_ICONS[value]} {value.title()}",
+        )
+        subject = col2.text_input("Subject", value=draft["subject"] or "")
+        description = st.text_area("Details (optional)", value=draft["description"] or "")
+        col3, col4 = st.columns(2)
+        deadline_date = col3.date_input("Deadline date", value=draft["deadline"].date())
+        deadline_time = time_picker_12h(
+            col4, "Deadline time (Pakistan)", draft["deadline"].time(),
+            key="ai_deadline_time",
+        )
+        priority = st.select_slider(
+            "Priority", options=["low", "medium", "high"], value=draft["priority"]
+        )
+        reminder_selection = reminder_selector("ai")
+        col_save, col_discard = st.columns(2)
+        save = col_save.form_submit_button("✅ Confirm and save task")
+        discard = col_discard.form_submit_button("🗑 Discard draft")
+
+    if discard:
+        st.session_state.pop("ai_draft", None)
+        st.rerun()
+    if not save:
+        return
+    if not title.strip():
+        st.error("Please write a title for the task.")
+        return
+    deadline_pk = datetime.combine(deadline_date, deadline_time, tzinfo=PAKISTAN_TZ)
+    if deadline_pk <= datetime.now(PAKISTAN_TZ):
+        st.error("That deadline is in the past. Please choose a future date and time.")
+        return
+    try:
+        skipped = save_task_with_reminders(
+            title, task_type, subject, description,
+            deadline_pk, priority, reminder_selection,
+        )
+    except Exception as exc:
+        st.error(f"Could not save the task: {exc}")
+        return
+    st.session_state.pop("ai_draft", None)
+    message = f"Added: {title.strip()} — {deadline_pk:%d %b %Y, %I:%M %p} Pakistan time."
+    if skipped:
+        message += f" {skipped} reminder(s) were skipped because their time had already passed."
+    st.success(message)
+    st.session_state["page"] = "My Tasks"
+    st.rerun()
+
+
+def show_add_task_form():
+    st.markdown(
+        """
+        <div class="section-card">
+            <div class="section-title">➕ Add a new task</div>
+            <div class="section-subtitle">
+                Add it once here. CampusGuide will keep it on your dashboard
+                and save your email reminder choices.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.form("add_task_form", clear_on_submit=True):
+        title = st.text_input(
+            "Task title *", placeholder="e.g. Machine Learning quiz"
+        )
+        col1, col2 = st.columns(2)
+        task_type = col1.selectbox(
+            "Type",
+            ["assignment", "quiz", "project", "presentation", "exam", "class", "other"],
+            format_func=lambda value: f"{TYPE_ICONS[value]} {value.title()}",
+        )
+        subject = col2.text_input("Subject", placeholder="e.g. Machine Learning")
+        description = st.text_area(
+            "Details (optional)",
+            placeholder="Room, chapters, submission instructions…",
+        )
+        col3, col4 = st.columns(2)
+        deadline_date = col3.date_input(
+            "Deadline date",
+            value=(datetime.now(PAKISTAN_TZ) + timedelta(days=1)).date(),
+        )
+        deadline_time = time_picker_12h(
+            col4, "Deadline time (Pakistan)", time(23, 59),
+            key="manual_deadline_time",
+        )
+        priority = st.select_slider(
+            "Priority", options=["low", "medium", "high"], value="medium"
+        )
+        reminder_selection = reminder_selector("manual")
+        submitted = st.form_submit_button("✨ Add task to my dashboard")
+
+    if not submitted:
+        return
+    if not title.strip():
+        st.error("Please write a title for the task.")
+        return
+
+    deadline_pk = datetime.combine(
+        deadline_date, deadline_time, tzinfo=PAKISTAN_TZ
+    )
+    if deadline_pk <= datetime.now(PAKISTAN_TZ):
+        st.error("That deadline is in the past. Please choose a future date and time.")
+        return
+
+    try:
+        skipped = save_task_with_reminders(
+            title, task_type, subject, description,
+            deadline_pk, priority, reminder_selection,
+        )
+    except Exception as exc:
+        st.error(f"Could not add the task: {exc}")
+        return
+
+    message = f"Added: {title.strip()} — {deadline_pk:%d %b %Y, %I:%M %p} Pakistan time."
+    if skipped:
+        message += f" {skipped} reminder(s) were skipped because their time had already passed."
+    st.success(message)
+    st.session_state["page"] = "My Tasks"
+    st.rerun()
+
+def show_task(task, now):
+    deadline = parse_deadline(task.get("deadline"))
+    when = (
+        deadline.astimezone(PAKISTAN_TZ).strftime("%d %b %Y · %I:%M %p")
+        if deadline
+        else "No deadline"
+    )
+    task_type = task.get("task_type", "other")
+    priority = task.get("priority", "medium")
+    priority_color, priority_label = PRIORITY_STYLE.get(
+        priority, PRIORITY_STYLE["medium"]
+    )
+    subject = escape(task["subject"]) if task.get("subject") else "General"
+    description = (
+        f"<div class='task-meta'>{escape(task['description'])}</div>"
+        if task.get("description")
+        else ""
+    )
+
+    st.markdown(
+        f"""
+        <div class="task-card">
+            <div class="task-title">{TYPE_ICONS.get(task_type, '📌')} {escape(task.get('title', 'Untitled'))}</div>
+            <div>
+                <span class="pill">{escape(task_type.title())}</span>
+                <span class="pill">{subject}</span>
+                <span class="pill" style="color:{priority_color}">{priority_label} priority</span>
+            </div>
+            <div class="task-meta">🗓️ {when} &nbsp;·&nbsp; ⏳ {relative_deadline(deadline, now)}</div>
+            {description}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    col1, col2 = st.columns(2)
+    done = task.get("status") == "completed"
+    if col1.button(
+        "↩ Reopen" if done else "✅ Mark completed",
+        key=f"status-{task['id']}",
+        use_container_width=True,
+    ):
+        db.set_task_status(
+            st.session_state["access_token"],
+            task["id"],
+            "pending" if done else "completed",
+        )
+        st.rerun()
+    if col2.button("🗑 Delete", key=f"delete-{task['id']}", use_container_width=True):
+        db.delete_task(st.session_state["access_token"], task["id"])
+        st.rerun()
+
+
+def metric_card(column, icon, number, label):
+    with column:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <div class="metric-icon">{icon}</div>
+                <div class="metric-number">{number}</div>
+                <div class="metric-label">{escape(label)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+def group_tasks(tasks, now):
+    groups = {"overdue": [], "due_soon": [], "due_week": [], "later": [], "completed": []}
+    for task in tasks:
+        deadline = parse_deadline(task.get("deadline"))
+        if task.get("status") == "completed":
+            groups["completed"].append(task)
+        elif deadline is not None and deadline < now:
+            groups["overdue"].append(task)
+        elif deadline is not None and deadline < now + timedelta(days=1):
+            groups["due_soon"].append(task)
+        elif deadline is not None and deadline < now + timedelta(days=7):
+            groups["due_week"].append(task)
+        else:
+            groups["later"].append(task)
+    return groups
+
+
+def show_overview(tasks, groups, now, name):
+    hero(
+        f"Welcome back, {name} 👋",
+        "Your dashboard overview: urgent work first, then everything coming next.",
+        "Dashboard · Pakistan time",
+    )
+    cols = st.columns(4)
+    metric_card(cols[0], "🔴", len(groups["overdue"]), "Overdue")
+    metric_card(cols[1], "🟠", len(groups["due_soon"]), "Due soon")
+    metric_card(cols[2], "🟡", len(groups["due_week"]), "This week")
+    metric_card(cols[3], "✅", len(groups["completed"]), "Completed")
+    st.write("")
+
+    col1, col2 = st.columns(2)
+    if col1.button("➕ Add a task", type="primary", use_container_width=True):
+        st.session_state["page"] = "Add Task"
+        st.rerun()
+    if col2.button("🗂️ View all tasks", use_container_width=True):
+        st.session_state["page"] = "My Tasks"
+        st.rerun()
+
+    st.subheader("⏭️ Coming next")
+    upcoming = [t for t in tasks if t.get("status") != "completed"][:5]
+    if not upcoming:
+        st.info("No upcoming tasks. Use Add Task in the navbar to add your next deadline.")
+        return
+    for task in upcoming:
+        show_task(task, now)
+
+
+def show_add_page():
+    hero(
+        "➕ Add Task",
+        "Add manually with full control, or write one sentence and let AI prepare the draft.",
+        "Add Task module",
+    )
+    left, middle, right = st.columns([0.35, 1.6, 0.35])
+    with middle:
+        ai_tab, manual_tab = st.tabs(["🤖 Add with AI", "✍️ Add manually"])
+        with ai_tab:
+            show_ai_quick_add()
+        with manual_tab:
+            show_add_task_form()
+
+
+def task_table_rows(tasks, now):
+    rows = []
+    for task in tasks:
+        deadline = parse_deadline(task.get("deadline"))
+        rows.append(
+            {
+                "Task": task.get("title", "Untitled"),
+                "Type": task.get("task_type", "other").title(),
+                "Subject": task.get("subject") or "General",
+                "Deadline (Pakistan)": (
+                    deadline.astimezone(PAKISTAN_TZ).strftime("%d %b %Y · %I:%M %p")
+                    if deadline else "—"
+                ),
+                "When": relative_deadline(deadline, now),
+                "Priority": task.get("priority", "medium").title(),
+                "Status": task.get("status", "pending").title(),
+            }
+        )
+    return rows
+
+
+def show_tasks_page(tasks, groups, now):
+    hero(
+        "🗂️ My Tasks",
+        "All assignments, quizzes, projects and presentations in one table, with cards below for actions.",
+        "My Tasks module",
+    )
+    col1, col2, col3 = st.columns([1.6, 1, 1])
+    search = col1.text_input("Search tasks", placeholder="Title or subject…")
+    type_filter = col2.selectbox(
+        "Type", ["All types"] + [t.title() for t in TYPE_ICONS]
+    )
+    status_filter = col3.selectbox("Status", ["All", "Pending", "Completed"])
+
+    filtered = []
+    for task in tasks:
+        haystack = f"{task.get('title', '')} {task.get('subject') or ''}".lower()
+        if search.strip() and search.strip().lower() not in haystack:
+            continue
+        if type_filter != "All types" and task.get("task_type", "").title() != type_filter:
+            continue
+        if status_filter != "All" and task.get("status", "").title() != status_filter:
+            continue
+        filtered.append(task)
+
+    if filtered:
+        st.dataframe(task_table_rows(filtered, now), use_container_width=True, hide_index=True)
+    else:
+        st.info("No tasks match these filters.")
+        return
+
+    st.subheader("Task cards")
+    filtered_ids = {task["id"] for task in filtered}
+    for heading, key in [
+        ("🔴 Overdue", "overdue"),
+        ("🟠 Due soon", "due_soon"),
+        ("🟡 Due this week", "due_week"),
+        ("🔵 Later", "later"),
+        ("✅ Completed", "completed"),
+    ]:
+        visible = [t for t in groups[key] if t["id"] in filtered_ids]
+        if not visible:
+            continue
+        st.markdown(f"### {heading}")
+        for task in visible:
+            show_task(task, now)
+
+
+def reminder_label(minutes):
+    if minutes % 10080 == 0:
+        return f"{minutes // 10080} week(s) before"
+    if minutes % 1440 == 0:
+        return f"{minutes // 1440} day(s) before"
+    if minutes % 60 == 0:
+        return f"{minutes // 60} hour(s) before"
+    return f"{minutes} minute(s) before"
+
+
+def show_reminders_page(tasks):
+    hero(
+        "🔔 Reminders",
+        "Every notification you scheduled, including your custom timings. Email sending is connected in Step 6.",
+        "Reminders module",
+    )
+    try:
+        reminders = db.fetch_reminders(st.session_state["access_token"])
+    except Exception as exc:
+        st.error(f"Could not load reminders: {exc}")
+        return
+    if not reminders:
+        st.info("No reminders scheduled yet. Add a task and choose your notification timing.")
+        return
+    task_titles = {task["id"]: task.get("title", "Untitled") for task in tasks}
+    rows = []
+    for reminder in reminders:
+        scheduled = parse_deadline(reminder.get("scheduled_for"))
+        rows.append(
+            {
+                "Task": task_titles.get(reminder.get("task_id"), "Deleted task"),
+                "Notification time (Pakistan)": (
+                    scheduled.astimezone(PAKISTAN_TZ).strftime("%d %b %Y · %I:%M %p")
+                    if scheduled else "—"
+                ),
+                "Timing": reminder_label(reminder.get("remind_before_minutes", 0)),
+                "Status": reminder.get("status", "pending").title(),
+            }
+        )
+    st.dataframe(rows, use_container_width=True, hide_index=True)
+
+
+def show_dashboard():
+    name = st.session_state.get("user_name") or "Student"
+    if "page" not in st.session_state:
+        st.session_state["page"] = "Dashboard"
+
+    with st.sidebar:
+        st.markdown("## 🎓 CampusGuide")
+        st.caption("Your deadlines, beautifully organised.")
+        st.divider()
+        st.markdown("### 🧭 Navbar")
+        for page, label in [
+            ("Dashboard", "🏠 Dashboard"),
+            ("Add Task", "➕ Add Task"),
+            ("My Tasks", "🗂️ My Tasks"),
+            ("Reminders", "🔔 Reminders"),
+        ]:
+            if st.button(
+                label,
+                key=f"nav-{page}",
+                type="primary" if st.session_state["page"] == page else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["page"] = page
+                st.rerun()
+        st.divider()
+        st.markdown(f"### 👋 {escape(name)}")
+        st.caption(st.session_state.get("user_email", ""))
+        st.info("💡 Tip: add a task as soon as a teacher announces it.")
+        if st.button("Log out", use_container_width=True):
+            for key in ("user_id", "user_email", "user_name", "access_token", "ai_draft", "page"):
+                st.session_state.pop(key, None)
+            st.rerun()
+
+    try:
+        tasks = db.fetch_tasks(st.session_state["access_token"])
+    except Exception as exc:
+        st.error(f"Could not load your tasks: {exc}")
+        return
+
+    now = datetime.now(timezone.utc)
+    groups = group_tasks(tasks, now)
+    page = st.session_state["page"]
+    if page == "Add Task":
+        show_add_page()
+    elif page == "My Tasks":
+        show_tasks_page(tasks, groups, now)
+    elif page == "Reminders":
+        show_reminders_page(tasks)
+    else:
+        show_overview(tasks, groups, now, name)
+
+if "access_token" in st.session_state:
+    show_dashboard()
+else:
+    show_auth()
